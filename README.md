@@ -22,6 +22,8 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
 ## Config (`wrangler.jsonc` vars)
 
 - `GREETING`: spoken before the beep; empty = beep immediately.
+- `GREETING_VOICE`: TwiML `<Say>` voice (default `Google.en-GB-Chirp3-HD-Aoede`, British female); empty = Twilio basic voice.
+- `GREETING_PAUSE`: seconds of silence before the greeting (default 2; 0 = none).
 - `MAX_LENGTH`: max voicemail seconds (default 180).
 
 ## Develop

@@ -35,6 +35,17 @@ function maxLength(env: Env): number {
   return Number.isFinite(n) && n > 0 ? Math.min(n, 14400) : DEFAULT_MAX_LENGTH;
 }
 
+/** Optional <Pause> + <Say> before the beep. Empty GREETING = nothing (beep immediately). */
+function greetingTwiml(env: Env): string {
+  const text = env.GREETING.trim();
+  if (!text) return "";
+  const pause = Number.parseInt(env.GREETING_PAUSE, 10);
+  const pauseXml = Number.isFinite(pause) && pause > 0 ? `<Pause length="${Math.min(pause, 30)}"/>` : "";
+  const voice = env.GREETING_VOICE.trim();
+  const voiceAttr = voice ? ` voice="${xml(voice)}"` : "";
+  return `${pauseXml}<Say${voiceAttr}>${xml(text)}</Say>`;
+}
+
 export function voiceTwiml(env: Env, requestUrl: URL, params: Record<string, string>): string {
   // From/To aren't in Twilio's recording callback, so carry them in the (signed) callback URL.
   const callback = new URL("/recording", requestUrl);
@@ -42,9 +53,8 @@ export function voiceTwiml(env: Env, requestUrl: URL, params: Record<string, str
   callback.searchParams.set("to", params.To ?? "");
   const action = new URL("/done", requestUrl);
 
-  const greeting = env.GREETING.trim() ? `<Say>${xml(env.GREETING.trim())}</Say>` : "";
   return (
-    greeting +
+    greetingTwiml(env) +
     `<Record playBeep="true" maxLength="${maxLength(env)}"` +
     ` action="${xml(action.toString())}"` +
     ` recordingStatusCallback="${xml(callback.toString())}"` +

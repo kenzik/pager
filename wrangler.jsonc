@@ -9,6 +9,11 @@
   "vars": {
     // Spoken before the beep. Empty = beep immediately.
     "GREETING": "If you need help, leave a message.",
+    // TwiML <Say> voice for the greeting. Empty = Twilio basic voice.
+    // British female alternatives: Polly.Amy-Generative, Polly.Emma-Neural, Google.en-GB-Chirp3-HD-Kore.
+    "GREETING_VOICE": "Google.en-GB-Chirp3-HD-Aoede",
+    // Seconds of silence after answering, before the greeting. 0 = none.
+    "GREETING_PAUSE": "2",
     // Max voicemail length in seconds.
     "MAX_LENGTH": "180"
   }
