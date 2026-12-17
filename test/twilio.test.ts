@@ -26,7 +26,7 @@ describe("twilio signature", () => {
 });
 
 describe("voice TwiML", () => {
-  const env = (vars: Partial<Env>) => ({ GREETING: "", GREETING_VOICE: "", GREETING_PAUSE: "0", MAX_LENGTH: "180", ...vars }) as unknown as Env;
+  const env = (vars: Partial<Env>) => ({ GREETING_AUDIO: "", GREETING: "", GREETING_VOICE: "", GREETING_PAUSE: "0", MAX_LENGTH: "180", ...vars }) as unknown as Env;
   const reqUrl = new URL("https://pager.example.workers.dev/voice");
 
   test("no greeting by default, configured max length, from/to in callback", () => {
@@ -45,6 +45,11 @@ describe("voice TwiML", () => {
   test("pause then voiced greeting", () => {
     const out = voiceTwiml(env({ GREETING: "Hi", GREETING_VOICE: "Google.en-GB-Chirp3-HD-Aoede", GREETING_PAUSE: "2" } as Partial<Env>), reqUrl, {});
     expect(out.startsWith('<Pause length="2"/><Say voice="Google.en-GB-Chirp3-HD-Aoede">Hi</Say><Record')).toBe(true);
+  });
+  test("audio greeting plays instead of Say, after pause", () => {
+    const out = voiceTwiml(env({ GREETING_AUDIO: "/greeting.mp3", GREETING: "Hi", GREETING_VOICE: "Google.en-GB-Chirp3-HD-Aoede", GREETING_PAUSE: "2" } as Partial<Env>), reqUrl, {});
+    expect(out.startsWith('<Pause length="2"/><Play>https://pager.example.workers.dev/greeting.mp3</Play><Record')).toBe(true);
+    expect(out).not.toContain("<Say");
   });
   test("no pause or voice attr when unset; no pause without greeting", () => {
     expect(voiceTwiml(env({ GREETING: "Hi" } as Partial<Env>), reqUrl, {}).startsWith("<Say>Hi</Say>")).toBe(true);

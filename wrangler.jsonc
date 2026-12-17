@@ -6,7 +6,12 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true, "head_sampling_rate": 1 },
   "ai": { "binding": "AI", "remote": true },
+  // Static files (e.g. public/greeting.mp3) served at the Worker root, ahead of the Worker.
+  "assets": { "directory": "./public" },
   "vars": {
+    // Audio file played instead of the spoken GREETING (path on this Worker or full URL).
+    // Empty = speak GREETING with GREETING_VOICE. Rename the file when replacing it (Twilio caches).
+    "GREETING_AUDIO": "/greeting.mp3",
     // Spoken before the beep. Empty = beep immediately.
     "GREETING": "Good day! You have reached Dave's office but his phone is busy. Please leave a message if you require immediate help, and I'll make sure the message is delivered. Cheers.",
     // TwiML <Say> voice for the greeting. Empty = Twilio basic voice.

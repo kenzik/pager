@@ -35,12 +35,17 @@ function maxLength(env: Env): number {
   return Number.isFinite(n) && n > 0 ? Math.min(n, 14400) : DEFAULT_MAX_LENGTH;
 }
 
-/** Optional <Pause> + <Say> before the beep. Empty GREETING = nothing (beep immediately). */
-function greetingTwiml(env: Env): string {
+/**
+ * Optional <Pause> + greeting before the beep.
+ * GREETING_AUDIO (path or URL) -> <Play>; else GREETING text -> <Say>; neither -> beep immediately.
+ */
+function greetingTwiml(env: Env, requestUrl: URL): string {
+  const audio = env.GREETING_AUDIO.trim();
   const text = env.GREETING.trim();
-  if (!text) return "";
+  if (!audio && !text) return "";
   const pause = Number.parseInt(env.GREETING_PAUSE, 10);
   const pauseXml = Number.isFinite(pause) && pause > 0 ? `<Pause length="${Math.min(pause, 30)}"/>` : "";
+  if (audio) return `${pauseXml}<Play>${xml(new URL(audio, requestUrl).toString())}</Play>`;
   const voice = env.GREETING_VOICE.trim();
   const voiceAttr = voice ? ` voice="${xml(voice)}"` : "";
   return `${pauseXml}<Say${voiceAttr}>${xml(text)}</Say>`;
@@ -54,7 +59,7 @@ export function voiceTwiml(env: Env, requestUrl: URL, params: Record<string, str
   const action = new URL("/done", requestUrl);
 
   return (
-    greetingTwiml(env) +
+    greetingTwiml(env, requestUrl) +
     `<Record playBeep="true" maxLength="${maxLength(env)}"` +
     ` action="${xml(action.toString())}"` +
     ` recordingStatusCallback="${xml(callback.toString())}"` +

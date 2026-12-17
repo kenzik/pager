@@ -21,6 +21,8 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
 
 ## Config (`wrangler.jsonc` vars)
 
+- `GREETING_AUDIO`: audio file played as the greeting (default `/greeting.mp3`, served from `public/`; a full URL also works).
+  Takes precedence over `GREETING`; empty = use the spoken greeting. Rename the file when replacing it: Twilio caches audio.
 - `GREETING`: spoken before the beep; empty = beep immediately.
 - `GREETING_VOICE`: TwiML `<Say>` voice (default `Google.en-GB-Chirp3-HD-Aoede`, British female); empty = Twilio basic voice.
 - `GREETING_PAUSE`: seconds of silence before the greeting (default 2; 0 = none).
