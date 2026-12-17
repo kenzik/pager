@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pager",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "ai": { "binding": "AI", "remote": true },
+  "vars": {
+    // Spoken before the beep. Empty = beep immediately.
+    "GREETING": "",
+    // Max voicemail length in seconds.
+    "MAX_LENGTH": "180"
+  }
+  // Secrets (wrangler secret put / .dev.vars):
+  // TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+}

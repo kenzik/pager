@@ -1,0 +1,27 @@
+# pager
+
+Call the Twilio number → leave a voicemail → transcript (Workers AI Whisper) + MP3 arrive in a Telegram DM.
+The Twilio recording is deleted only after Telegram delivery succeeds.
+
+## Setup
+
+1. Telegram: create a bot with @BotFather, message it once, then get your `chat_id` from
+   `https://api.telegram.org/bot<TOKEN>/getUpdates`.
+2. Secrets (deployed): `npx wrangler secret put <NAME>` for each of
+   `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+   Local: `cp .dev.vars.example .dev.vars` and fill in.
+3. Deploy: `bun run deploy`.
+4. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
+
+## Config (`wrangler.jsonc` vars)
+
+- `GREETING`: spoken before the beep; empty = beep immediately.
+- `MAX_LENGTH`: max voicemail seconds (default 180).
+
+## Develop
+
+- `bun test`: signature (checked against the official twilio lib) + TwiML tests.
+- `bun run typecheck`
+- `bun run dev` (needs `wrangler login` for the remote AI binding; `npx wrangler dev --local` skips it),
+  then `bun scripts/twilio-post.ts /voice From=+15551234567` sends a correctly signed request.
+- Logs: `npx wrangler tail` (structured JSON).
