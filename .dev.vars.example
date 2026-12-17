@@ -1,4 +1,9 @@
+# Twilio Console -> Account Info. Used in REST URLs.
 TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# Primary Auth Token. Used ONLY to validate X-Twilio-Signature on webhooks.
 TWILIO_AUTH_TOKEN=your_twilio_auth_token
+# Restricted API key with /twilio/voice/recordings/read + /twilio/voice/recordings/delete.
+TWILIO_API_KEY_SID=SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_API_KEY_SECRET=your_api_key_secret
 TELEGRAM_BOT_TOKEN=123456:your_bot_token
 TELEGRAM_CHAT_ID=123456789

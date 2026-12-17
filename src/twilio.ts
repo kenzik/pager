@@ -36,8 +36,10 @@ export async function isValidTwilioRequest(
   return crypto.subtle.timingSafeEqual(expected, actual);
 }
 
+// REST calls use a restricted API key (recordings/read + recordings/delete).
+// The Auth Token is used only for webhook signature validation.
 function basicAuth(env: Env): string {
-  return `Basic ${btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`)}`;
+  return `Basic ${btoa(`${env.TWILIO_API_KEY_SID}:${env.TWILIO_API_KEY_SECRET}`)}`;
 }
 
 export async function fetchRecordingMp3(env: Env, recordingUrl: string): Promise<ArrayBuffer> {

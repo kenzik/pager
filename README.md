@@ -7,11 +7,17 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
 
 1. Telegram: create a bot with @BotFather, message it once, then get your `chat_id` from
    `https://api.telegram.org/bot<TOKEN>/getUpdates`.
-2. Secrets (deployed): `npx wrangler secret put <NAME>` for each of
-   `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+2. Twilio credentials:
+   - Account SID + primary Auth Token: Console -> Account Info. The Auth Token is used **only** to validate
+     webhook signatures (Twilio signs with it; an API key cannot).
+   - Restricted API key (Account -> API keys & tokens) with `/twilio/voice/recordings/read` and
+     `/twilio/voice/recordings/delete`. Used for all REST calls.
+3. Secrets (deployed): `npx wrangler secret put <NAME>` for each of
+   `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`,
+   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
    Local: `cp .dev.vars.example .dev.vars` and fill in.
-3. Deploy: `bun run deploy`.
-4. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
+4. Deploy: `bun run deploy`.
+5. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
 
 ## Config (`wrangler.jsonc` vars)
 

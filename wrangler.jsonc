@@ -13,5 +13,7 @@
     "MAX_LENGTH": "180"
   }
   // Secrets (wrangler secret put / .dev.vars):
-  // TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+  // TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN (signature check only),
+  // TWILIO_API_KEY_SID, TWILIO_API_KEY_SECRET (restricted key for REST calls),
+  // TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 }
