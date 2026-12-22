@@ -7,6 +7,7 @@
 import { Buffer } from "node:buffer";
 import { deleteRecording, fetchRecordingMp3, isValidTwilioRequest } from "./twilio";
 import { sendVoicemail } from "./telegram";
+import { localTime, parseSchedule, pickRule } from "./schedule";
 
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 const DEFAULT_MAX_LENGTH = 180;
@@ -35,23 +36,75 @@ function maxLength(env: Env): number {
   return Number.isFinite(n) && n > 0 ? Math.min(n, 14400) : DEFAULT_MAX_LENGTH;
 }
 
-/**
- * Optional <Pause> + greeting before the beep.
- * GREETING_AUDIO (path or URL) -> <Play>; else GREETING text -> <Say>; neither -> beep immediately.
- */
-function greetingTwiml(env: Env, requestUrl: URL): string {
-  const audio = env.GREETING_AUDIO.trim();
-  const text = env.GREETING.trim();
-  if (!audio && !text) return "";
-  const pause = Number.parseInt(env.GREETING_PAUSE, 10);
-  const pauseXml = Number.isFinite(pause) && pause > 0 ? `<Pause length="${Math.min(pause, 30)}"/>` : "";
-  if (audio) return `${pauseXml}<Play>${xml(new URL(audio, requestUrl).toString())}</Play>`;
-  const voice = env.GREETING_VOICE.trim();
-  const voiceAttr = voice ? ` voice="${xml(voice)}"` : "";
-  return `${pauseXml}<Say${voiceAttr}>${xml(text)}</Say>`;
+export interface Greeting {
+  audio?: string;
+  say?: string;
+  source: string; // schedule rule name, or "default"
 }
 
-export function voiceTwiml(env: Env, requestUrl: URL, params: Record<string, string>): string {
+function defaultGreeting(env: Env): Greeting | undefined {
+  const audio = env.GREETING_AUDIO.trim();
+  const say = env.GREETING.trim();
+  if (!audio && !say) return undefined;
+  return { audio: audio || undefined, say: say || undefined, source: "default" };
+}
+
+/** Worker-hosted paths are checked against static assets; full URLs are trusted. */
+async function audioAvailable(env: Env, audio: string, requestUrl: URL): Promise<boolean> {
+  if (!audio.startsWith("/")) return true;
+  try {
+    const res = await env.ASSETS.fetch(new URL(audio, requestUrl), { method: "HEAD" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Scheduled greeting for `now`, else the default greeting. A rule whose audio file is missing
+ * falls back to its `say` text, then to the default, so a missing recording never breaks a call.
+ */
+export async function chooseGreeting(env: Env, requestUrl: URL, now = new Date()): Promise<Greeting | undefined> {
+  const candidates: Greeting[] = [];
+  const { rules, errors } = parseSchedule(env.GREETING_SCHEDULE);
+  if (errors.length) log("warn", "invalid greeting schedule rules skipped", { errors });
+  try {
+    const rule = pickRule(rules, localTime(now, env.TIMEZONE));
+    if (rule) candidates.push({ audio: rule.audio, say: rule.say, source: rule.name });
+  } catch (err) {
+    log("error", "greeting schedule failed; using default", { error: String(err), timezone: env.TIMEZONE });
+  }
+  const fallback = defaultGreeting(env);
+  if (fallback) candidates.push(fallback);
+
+  for (const g of candidates) {
+    if (g.audio && !(await audioAvailable(env, g.audio, requestUrl))) {
+      log("warn", "greeting audio not found", { source: g.source, audio: g.audio });
+      if (g.say) return { say: g.say, source: g.source };
+      continue;
+    }
+    return g;
+  }
+  return undefined;
+}
+
+/** Optional <Pause> + <Play>/<Say> before the beep. No greeting = beep immediately. */
+function greetingTwiml(env: Env, requestUrl: URL, greeting: Greeting | undefined): string {
+  if (!greeting) return "";
+  const pause = Number.parseInt(env.GREETING_PAUSE, 10);
+  const pauseXml = Number.isFinite(pause) && pause > 0 ? `<Pause length="${Math.min(pause, 30)}"/>` : "";
+  if (greeting.audio) return `${pauseXml}<Play>${xml(new URL(greeting.audio, requestUrl).toString())}</Play>`;
+  const voice = env.GREETING_VOICE.trim();
+  const voiceAttr = voice ? ` voice="${xml(voice)}"` : "";
+  return `${pauseXml}<Say${voiceAttr}>${xml(greeting.say ?? "")}</Say>`;
+}
+
+export function voiceTwiml(
+  env: Env,
+  requestUrl: URL,
+  params: Record<string, string>,
+  greeting: Greeting | undefined,
+): string {
   // From/To aren't in Twilio's recording callback, so carry them in the (signed) callback URL.
   const callback = new URL("/recording", requestUrl);
   callback.searchParams.set("from", params.From ?? "unknown");
@@ -59,7 +112,7 @@ export function voiceTwiml(env: Env, requestUrl: URL, params: Record<string, str
   const action = new URL("/done", requestUrl);
 
   return (
-    greetingTwiml(env, requestUrl) +
+    greetingTwiml(env, requestUrl, greeting) +
     `<Record playBeep="true" maxLength="${maxLength(env)}"` +
     ` action="${xml(action.toString())}"` +
     ` recordingStatusCallback="${xml(callback.toString())}"` +
@@ -130,9 +183,11 @@ export default {
     }
 
     switch (url.pathname) {
-      case "/voice":
-        log("info", "incoming call", { callSid: params.CallSid });
-        return twiml(voiceTwiml(env, url, params));
+      case "/voice": {
+        const greeting = await chooseGreeting(env, url);
+        log("info", "incoming call", { callSid: params.CallSid, greeting: greeting?.source ?? "none" });
+        return twiml(voiceTwiml(env, url, params, greeting));
+      }
       case "/done":
         return twiml("<Hangup/>");
       default:
