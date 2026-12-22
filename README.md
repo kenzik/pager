@@ -16,7 +16,7 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
    `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`,
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
    Local: `cp .dev.vars.example .dev.vars` and fill in.
-4. Deploy: `bun run deploy`.
+4. Deploy: merge a PR to `main` (CI deploys; see Deploys). First-time or manual: `bun run deploy`.
 5. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
 
 ## Config (`wrangler.jsonc` vars)
@@ -28,11 +28,38 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
 
 ## Develop
 
-- `bun test`: signature (checked against the official twilio lib) + TwiML tests.
+- `bun run test`: greetings build + tests (schedule, TwiML, signature checked against the official twilio lib).
+  Use `bun run test`, not plain `bun test`: the generated greetings list must exist first.
 - `bun run typecheck`
 - `bun run dev` (needs `wrangler login` for the remote AI binding; `npx wrangler dev --local` skips it),
   then `bun scripts/twilio-post.ts /voice From=+15551234567` sends a correctly signed request.
 - Logs: `npx wrangler tail` (structured JSON).
+
+## Deploys
+
+- CI (`.github/workflows/deploy.yml`) tests and deploys on every merge to `main`. It can also be re-run
+  manually for `main` (Actions → "Test & deploy (main)" → Run workflow). Feature branches and PRs run nothing.
+- `main` is protected: no direct pushes, force pushes or deletion (admins included). All changes go through a PR.
+- Required GitHub repo secrets (set interactively so the value isn't in shell history):
+  ```sh
+  gh secret set CLOUDFLARE_API_TOKEN -R kenzik/pager
+  gh secret set CLOUDFLARE_ACCOUNT_ID -R kenzik/pager
+  ```
+  Keep the Cloudflare API token as narrow as possible. The Worker is served on `workers.dev` only, so it
+  needs **no zone permissions**:
+  - Preferred: an **account API token** (Account settings → Access management → Account API tokens) scoped
+    to **Specified Workers → `pager`** with the **Editor** access level.
+  - If that option isn't offered: a user token with a single **Account** policy (your account) granting
+    **Developer Platform → Workers Scripts: Edit**, with no zone policy. (This covers every Worker in the account.)
+  - Don't use the "Edit Cloudflare Workers" template: it adds zone and other account permissions this
+    Worker doesn't need.
+  - Set an expiry. Client IP filtering isn't practical with GitHub-hosted runners.
+  - Check it before saving: `read -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID=<id>`
+    then `npx wrangler versions upload` (uploads a version without making it live). If a deploy fails on
+    permissions, add only the permission the error names.
+
+  Worker runtime secrets (Twilio/Telegram) stay on Cloudflare; CI never touches them.
+- Manual `bun run deploy` still works locally.
 
 ## Greeting schedule
 
