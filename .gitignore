@@ -1,3 +1,5 @@
 node_modules/
 .wrangler/
 .dev.vars
+src/greetings.generated.ts
+.DS_Store

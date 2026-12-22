@@ -5,14 +5,16 @@
 //   start / end : local date-time window, "YYYY-MM-DDTHH:MM" or "YYYY-MM-DD" (end date is inclusive)
 //   days        : ["mon".."sun"], matched against the current local calendar day
 //   from / to   : daily "HH:MM" window, to exclusive; from > to wraps past midnight; omitted = all day
-// and plays `audio` (path on this Worker or full URL) or speaks `say`.
+// Each rule has an `id` (slug) naming its folder: public/greetings/<id>/*.mp3|*.wav, one picked at
+// random per call. Optional `audio` adds explicit paths/URLs to that pool; optional `say` is spoken
+// when the pool is empty.
 
 export const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 export type Day = (typeof DAYS)[number];
 
 export interface Rule {
-  name: string;
-  audio?: string;
+  id: string;
+  audio?: string[];
   say?: string;
   days?: Day[];
   from?: string;
@@ -27,6 +29,7 @@ export interface LocalTime {
   day: Day;
 }
 
+const ID = /^[a-z0-9][a-z0-9-]*$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/;
@@ -60,13 +63,22 @@ export function parseSchedule(raw: unknown): { rules: Rule[]; errors: string[] }
   if (raw === undefined || raw === null || raw === "") return { rules, errors };
   if (!Array.isArray(raw)) return { rules, errors: ["GREETING_SCHEDULE must be an array"] };
 
+  const seen = new Set<string>();
   raw.forEach((r: Record<string, unknown>, i) => {
-    const name = typeof r?.name === "string" ? r.name : `#${i}`;
+    const id = typeof r?.id === "string" ? r.id : `#${i}`;
     const problems: string[] = [];
+    if (!ID.test(id)) problems.push("id must be a lowercase slug (a-z, 0-9, -)");
+    else if (id === "default") problems.push("id \"default\" is reserved");
+    else if (seen.has(id)) problems.push("duplicate id");
+    seen.add(id);
     const str = (k: string) => (r[k] === undefined ? undefined : typeof r[k] === "string" ? (r[k] as string) : (problems.push(`${k} must be a string`), undefined));
-    const rule: Rule = { name, audio: str("audio"), say: str("say"), from: str("from"), to: str("to"), start: str("start"), end: str("end") };
+    const rule: Rule = { id, say: str("say"), from: str("from"), to: str("to"), start: str("start"), end: str("end") };
 
-    if (!rule.audio && !rule.say) problems.push("needs audio or say");
+    if (r.audio !== undefined) {
+      const list = typeof r.audio === "string" ? [r.audio] : r.audio;
+      if (Array.isArray(list) && list.every((a) => typeof a === "string" && a.length > 0)) rule.audio = list as string[];
+      else problems.push("audio must be a path/URL or a list of them");
+    }
     for (const k of ["from", "to"] as const) if (rule[k] && !HHMM.test(rule[k])) problems.push(`${k} must be HH:MM`);
     if (!rule.from !== !rule.to) problems.push("from and to go together");
     for (const k of ["start", "end"] as const) {
@@ -78,7 +90,7 @@ export function parseSchedule(raw: unknown): { rules: Rule[]; errors: string[] }
       } else rule.days = r.days as Day[];
     }
 
-    if (problems.length) errors.push(`rule ${name}: ${problems.join("; ")}`);
+    if (problems.length) errors.push(`rule ${id}: ${problems.join("; ")}`);
     else rules.push(rule);
   });
   return { rules, errors };

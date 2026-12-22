@@ -9,23 +9,23 @@
   // Static files (e.g. public/greeting.mp3) served at the Worker root, ahead of the Worker.
   // ASSETS binding lets the Worker check a scheduled greeting file exists before using it.
   "assets": { "directory": "./public", "binding": "ASSETS" },
+  // Lists public/greetings/<slot id>/ audio into src/greetings.generated.ts before dev/deploy.
+  "build": { "command": "bun scripts/build-greetings.ts" },
   "vars": {
     // Local time zone for GREETING_SCHEDULE.
     "TIMEZONE": "America/New_York",
-    // Ordered rules; FIRST match wins. Put overrides (emergency/holiday) at the TOP. See README.
-    // A rule whose audio file is missing falls back to its "say" text, then to GREETING_AUDIO/GREETING.
+    // Ordered slots; FIRST match wins. Put overrides (emergency/holiday) at the TOP. See README.
+    // Audio: every .mp3/.wav in public/greetings/<id>/, one picked at random per call.
+    // Empty folder -> the slot's "say" text -> public/greetings/default/ -> GREETING.
     "GREETING_SCHEDULE": [
-      { "name": "weekend", "days": ["sat", "sun"], "audio": "/greeting-weekend.mp3" },
-      { "name": "tue-thu-unavailable", "days": ["tue", "thu"], "from": "15:00", "to": "19:00", "audio": "/greeting-unavailable.mp3" },
-      { "name": "weekday-early", "days": ["mon", "tue", "wed", "thu", "fri"], "from": "05:00", "to": "09:00", "audio": "/greeting-early.mp3" },
-      { "name": "day", "from": "09:00", "to": "21:00", "audio": "/greeting-day.mp3" },
-      { "name": "night", "from": "21:00", "to": "05:00", "audio": "/greeting-night.mp3" }
+      { "id": "weekend", "days": ["sat", "sun"] },
+      { "id": "tue-thu-unavailable", "days": ["tue", "thu"], "from": "15:00", "to": "19:00" },
+      { "id": "weekday-early", "days": ["mon", "tue", "wed", "thu", "fri"], "from": "05:00", "to": "09:00" },
+      { "id": "day", "from": "09:00", "to": "21:00" },
+      { "id": "night", "from": "21:00", "to": "05:00" }
     ],
-    // Default greeting: used when no rule matches or a rule's audio is missing.
-    // Default audio (path on this Worker or full URL); takes precedence over GREETING.
-    // Empty = speak GREETING with GREETING_VOICE. Rename the file when replacing it (Twilio caches).
-    "GREETING_AUDIO": "/greeting.mp3",
-    // Spoken before the beep. Empty = beep immediately.
+    // Last-resort spoken greeting (public/greetings/default/ empty or no slot matched with audio).
+    // Empty = beep immediately.
     "GREETING": "Good day! You have reached Dave's office but his phone is busy. Please leave a message if you require immediate help, and I'll make sure the message is delivered. Cheers.",
     // TwiML <Say> voice for the greeting. Empty = Twilio basic voice.
     // British female alternatives: Polly.Amy-Generative, Polly.Emma-Neural, Google.en-GB-Chirp3-HD-Kore.

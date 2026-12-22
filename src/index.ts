@@ -8,6 +8,7 @@ import { Buffer } from "node:buffer";
 import { deleteRecording, fetchRecordingMp3, isValidTwilioRequest } from "./twilio";
 import { sendVoicemail } from "./telegram";
 import { localTime, parseSchedule, pickRule } from "./schedule";
+import { GREETING_FILES } from "./greetings.generated";
 
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 const DEFAULT_MAX_LENGTH = 180;
@@ -39,14 +40,12 @@ function maxLength(env: Env): number {
 export interface Greeting {
   audio?: string;
   say?: string;
-  source: string; // schedule rule name, or "default"
+  source: string; // slot id, or "default"
 }
 
-function defaultGreeting(env: Env): Greeting | undefined {
-  const audio = env.GREETING_AUDIO.trim();
-  const say = env.GREETING.trim();
-  if (!audio && !say) return undefined;
-  return { audio: audio || undefined, say: say || undefined, source: "default" };
+/** Uniform float in [0, 1). */
+function secureRandom(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
 }
 
 /** Worker-hosted paths are checked against static assets; full URLs are trusted. */
@@ -61,29 +60,38 @@ async function audioAvailable(env: Env, audio: string, requestUrl: URL): Promise
 }
 
 /**
- * Scheduled greeting for `now`, else the default greeting. A rule whose audio file is missing
- * falls back to its `say` text, then to the default, so a missing recording never breaks a call.
+ * Greeting for `now`. Tries the matching slot, then "default":
+ *   random file from public/greetings/<id>/ (+ the slot's explicit `audio` that exists)
+ *   -> the slot's `say` text (default slot: GREETING)  -> next slot.
+ * So an empty folder or missing file never breaks a call.
  */
-export async function chooseGreeting(env: Env, requestUrl: URL, now = new Date()): Promise<Greeting | undefined> {
-  const candidates: Greeting[] = [];
+export async function chooseGreeting(
+  env: Env,
+  requestUrl: URL,
+  now = new Date(),
+  files: Record<string, string[]> = GREETING_FILES,
+  random: () => number = secureRandom,
+): Promise<Greeting | undefined> {
+  const slots: { id: string; audio: string[]; say?: string }[] = [];
   const { rules, errors } = parseSchedule(env.GREETING_SCHEDULE);
   if (errors.length) log("warn", "invalid greeting schedule rules skipped", { errors });
   try {
     const rule = pickRule(rules, localTime(now, env.TIMEZONE));
-    if (rule) candidates.push({ audio: rule.audio, say: rule.say, source: rule.name });
+    if (rule) slots.push({ id: rule.id, audio: rule.audio ?? [], say: rule.say });
   } catch (err) {
     log("error", "greeting schedule failed; using default", { error: String(err), timezone: env.TIMEZONE });
   }
-  const fallback = defaultGreeting(env);
-  if (fallback) candidates.push(fallback);
+  slots.push({ id: "default", audio: [], say: env.GREETING.trim() || undefined });
 
-  for (const g of candidates) {
-    if (g.audio && !(await audioAvailable(env, g.audio, requestUrl))) {
-      log("warn", "greeting audio not found", { source: g.source, audio: g.audio });
-      if (g.say) return { say: g.say, source: g.source };
-      continue;
+  for (const slot of slots) {
+    const pool = [...(files[slot.id] ?? [])];
+    for (const audio of slot.audio) {
+      if (await audioAvailable(env, audio, requestUrl)) pool.push(audio);
+      else log("warn", "greeting audio not found", { slot: slot.id, audio });
     }
-    return g;
+    if (pool.length) return { audio: pool[Math.floor(random() * pool.length)], source: slot.id };
+    if (slot.say) return { say: slot.say, source: slot.id };
+    log("warn", "no greeting for slot; falling back", { slot: slot.id });
   }
   return undefined;
 }
@@ -185,7 +193,11 @@ export default {
     switch (url.pathname) {
       case "/voice": {
         const greeting = await chooseGreeting(env, url);
-        log("info", "incoming call", { callSid: params.CallSid, greeting: greeting?.source ?? "none" });
+        log("info", "incoming call", {
+          callSid: params.CallSid,
+          greeting: greeting?.source ?? "none",
+          audio: greeting?.audio,
+        });
         return twiml(voiceTwiml(env, url, params, greeting));
       }
       case "/done":

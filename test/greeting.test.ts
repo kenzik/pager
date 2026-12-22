@@ -10,7 +10,7 @@ const TZ = config.vars.TIMEZONE;
 const { rules: SCHEDULE, errors } = parseSchedule(config.vars.GREETING_SCHEDULE);
 
 /** Rule name for an instant (UTC ISO string). */
-const at = (iso: string, rules: Rule[] = SCHEDULE) => pickRule(rules, localTime(new Date(iso), TZ))?.name;
+const at = (iso: string, rules: Rule[] = SCHEDULE) => pickRule(rules, localTime(new Date(iso), TZ))?.id;
 
 describe("deployed schedule (America/New_York)", () => {
   test("parses cleanly", () => {
@@ -56,8 +56,8 @@ describe("deployed schedule (America/New_York)", () => {
 });
 
 describe("overrides (first match wins)", () => {
-  const holiday: Rule = { name: "christmas", start: "2026-12-24T17:00", end: "2026-12-25", audio: "/greeting-holiday.mp3" };
-  const emergency: Rule = { name: "emergency", start: "2026-12-22T10:00", end: "2026-12-22T18:00", say: "Urgent." };
+  const holiday: Rule = { id: "christmas", start: "2026-12-24T17:00", end: "2026-12-25" };
+  const emergency: Rule = { id: "emergency", start: "2026-12-22T10:00", end: "2026-12-22T18:00", say: "Urgent." };
   const rules = [emergency, holiday, ...SCHEDULE];
 
   test("holiday: from Dec 24 17:00 through end of Dec 25 (date-only end is inclusive)", () => {
@@ -78,15 +78,21 @@ describe("overrides (first match wins)", () => {
 describe("parseSchedule validation", () => {
   test("bad rules are skipped with a reason; good ones kept", () => {
     const { rules, errors } = parseSchedule([
-      { name: "ok", audio: "/a.mp3" },
-      { name: "no-output", days: ["mon"] },
-      { name: "bad-time", from: "9:00", to: "17:00", say: "x" },
-      { name: "half-window", from: "09:00", say: "x" },
-      { name: "bad-day", days: ["monday"], say: "x" },
-      { name: "bad-date", start: "12/25/2026", say: "x" },
+      { id: "ok" },
+      { id: "ok-explicit", audio: ["/a.mp3", "https://cdn.example/b.mp3"], say: "x" },
+      { id: "ok-single", audio: "/a.mp3" },
+      { id: "ok" }, // duplicate
+      { id: "Bad Id" },
+      { id: "default" }, // reserved
+      { id: "bad-time", from: "9:00", to: "17:00" },
+      { id: "half-window", from: "09:00" },
+      { id: "bad-day", days: ["monday"] },
+      { id: "bad-date", start: "12/25/2026" },
+      { id: "bad-audio", audio: [42] },
     ]);
-    expect(rules.map((r) => r.name)).toEqual(["ok"]);
-    expect(errors).toHaveLength(5);
+    expect(rules.map((r) => r.id)).toEqual(["ok", "ok-explicit", "ok-single"]);
+    expect(rules[2].audio).toEqual(["/a.mp3"]);
+    expect(errors).toHaveLength(8);
   });
   test("empty / non-array", () => {
     expect(parseSchedule(undefined)).toEqual({ rules: [], errors: [] });
@@ -96,11 +102,10 @@ describe("parseSchedule validation", () => {
 
 describe("chooseGreeting", () => {
   const reqUrl = new URL("https://pager.example.workers.dev/voice");
-  const env = (existing: string[], vars: Record<string, unknown> = {}) =>
+  const env = (existing: string[] = [], vars: Record<string, unknown> = {}) =>
     ({
       TIMEZONE: TZ,
       GREETING_SCHEDULE: config.vars.GREETING_SCHEDULE,
-      GREETING_AUDIO: "/greeting.mp3",
       GREETING: "Default text",
       ASSETS: {
         fetch: async (url: URL) => new Response(null, { status: existing.includes(new URL(url).pathname) ? 200 : 404 }),
@@ -108,31 +113,46 @@ describe("chooseGreeting", () => {
       ...vars,
     }) as unknown as Env;
   const tue16 = new Date("2026-12-22T21:00:00Z"); // Tue 16:00 ET -> tue-thu-unavailable
+  const files = {
+    "tue-thu-unavailable": ["/greetings/tue-thu-unavailable/a.mp3", "/greetings/tue-thu-unavailable/b.mp3", "/greetings/tue-thu-unavailable/c.mp3"],
+    default: ["/greetings/default/greeting.mp3"],
+  };
 
-  test("uses the scheduled file when it exists", async () => {
-    const g = await chooseGreeting(env(["/greeting.mp3", "/greeting-unavailable.mp3"]), reqUrl, tue16);
-    expect(g).toEqual({ audio: "/greeting-unavailable.mp3", say: undefined, source: "tue-thu-unavailable" });
+  test("picks from the slot's folder; random() selects the file", async () => {
+    const pick = (r: number) => chooseGreeting(env(), reqUrl, tue16, files, () => r);
+    expect((await pick(0))?.audio).toBe("/greetings/tue-thu-unavailable/a.mp3");
+    expect((await pick(0.5))?.audio).toBe("/greetings/tue-thu-unavailable/b.mp3");
+    expect((await pick(0.999))?.audio).toBe("/greetings/tue-thu-unavailable/c.mp3");
+    expect((await pick(0))?.source).toBe("tue-thu-unavailable");
   });
-  test("missing scheduled file falls back to default audio", async () => {
-    const g = await chooseGreeting(env(["/greeting.mp3"]), reqUrl, tue16);
-    expect(g?.source).toBe("default");
-    expect(g?.audio).toBe("/greeting.mp3");
+  test("real randomness covers every file", async () => {
+    const seen = new Set<string | undefined>();
+    for (let i = 0; i < 200; i++) seen.add((await chooseGreeting(env(), reqUrl, tue16, files))?.audio);
+    expect(seen.size).toBe(3);
   });
-  test("missing scheduled file with say text speaks it", async () => {
-    const schedule = [{ name: "emergency", say: "Urgent.", audio: "/missing.mp3" }];
-    const g = await chooseGreeting(env([], { GREETING_SCHEDULE: schedule }), reqUrl, tue16);
+  test("empty slot folder falls back to default folder", async () => {
+    const g = await chooseGreeting(env(), reqUrl, tue16, { default: files.default });
+    expect(g).toEqual({ audio: "/greetings/default/greeting.mp3", source: "default" });
+  });
+  test("explicit audio joins the pool only if the file exists", async () => {
+    const schedule = [{ id: "promo", audio: ["/x/present.mp3", "/x/missing.mp3"] }];
+    const g = await chooseGreeting(env(["/x/present.mp3"], { GREETING_SCHEDULE: schedule }), reqUrl, tue16, {}, () => 0.99);
+    expect(g).toEqual({ audio: "/x/present.mp3", source: "promo" });
+  });
+  test("empty slot with say text speaks it (emergency without a recording)", async () => {
+    const schedule = [{ id: "emergency", say: "Urgent." }];
+    const g = await chooseGreeting(env([], { GREETING_SCHEDULE: schedule }), reqUrl, tue16, files);
     expect(g).toEqual({ say: "Urgent.", source: "emergency" });
   });
-  test("every file missing -> default spoken text", async () => {
-    const g = await chooseGreeting(env([]), reqUrl, tue16);
-    expect(g).toEqual({ say: "Default text", source: "default" });
+  test("no audio anywhere -> default spoken text", async () => {
+    expect(await chooseGreeting(env(), reqUrl, tue16, {})).toEqual({ say: "Default text", source: "default" });
   });
   test("invalid TIMEZONE -> default, no crash", async () => {
-    const g = await chooseGreeting(env(["/greeting.mp3"], { TIMEZONE: "Mars/Olympus" }), reqUrl, tue16);
+    const g = await chooseGreeting(env([], { TIMEZONE: "Mars/Olympus" }), reqUrl, tue16, files);
     expect(g?.source).toBe("default");
   });
   test("nothing configured -> no greeting", async () => {
-    const g = await chooseGreeting(env([], { GREETING_SCHEDULE: [], GREETING_AUDIO: "", GREETING: "" }), reqUrl, tue16);
+    const g = await chooseGreeting(env([], { GREETING_SCHEDULE: [], GREETING: "" }), reqUrl, tue16, {});
     expect(g).toBeUndefined();
   });
 });
@@ -151,8 +171,8 @@ describe("voice TwiML", () => {
     expect(out.endsWith("<Hangup/>")).toBe(true);
   });
   test("pause then audio", () => {
-    const out = voiceTwiml(env({ GREETING_PAUSE: "2" }), reqUrl, {}, { audio: "/greeting-day.mp3", source: "day" });
-    expect(out.startsWith('<Pause length="2"/><Play>https://pager.example.workers.dev/greeting-day.mp3</Play><Record')).toBe(true);
+    const out = voiceTwiml(env({ GREETING_PAUSE: "2" }), reqUrl, {}, { audio: "/greetings/day/hello%20there.mp3", source: "day" });
+    expect(out.startsWith('<Pause length="2"/><Play>https://pager.example.workers.dev/greetings/day/hello%20there.mp3</Play><Record')).toBe(true);
   });
   test("spoken text is escaped and uses the configured voice; bad MAX_LENGTH falls back", () => {
     const out = voiceTwiml(env({ GREETING_VOICE: "Google.en-GB-Chirp3-HD-Aoede", MAX_LENGTH: "abc" }), reqUrl, {}, {
