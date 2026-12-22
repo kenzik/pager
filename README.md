@@ -21,7 +21,6 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
 
 ## Config (`wrangler.jsonc` vars)
 
-- `TIMEZONE`, `GREETING_SCHEDULE`: time-of-day greeting slots (see below).
 - `GREETING`: last-resort spoken greeting when no audio is available; empty = beep immediately.
 - `GREETING_VOICE`: TwiML `<Say>` voice (default `Google.en-GB-Chirp3-HD-Aoede`, British female); empty = Twilio basic voice.
 - `GREETING_PAUSE`: seconds of silence before the greeting (default 2; 0 = none).
@@ -41,8 +40,10 @@ Every slot has an `id`, and its greetings live in **`public/greetings/<id>/`**. 
 `.mp3`/`.wav` files in a slot's folder; **one is picked at random on each call**. Then `bun run deploy`
 (the build step re-scans the folders automatically).
 
-`GREETING_SCHEDULE` (in `wrangler.jsonc`) is an **ordered** list evaluated in `TIMEZONE`
-(`America/New_York`). The **first match wins**, so overrides go at the top.
+The schedule lives in **`src/greeting-schedule.ts`**: a typed `GREETING_SCHEDULE` constant plus `TIMEZONE`
+(`America/New_York`). It is an **ordered** list; the **first match wins**, so overrides go at the top.
+Typos in field names or days fail the type check; bad times or dates fail the tests.
+`bun run deploy` runs both first, so a broken schedule never ships.
 
 | Slot id | When | Folder |
 |---------|------|--------|
@@ -59,26 +60,18 @@ Every slot has an `id`, and its greetings live in **`public/greetings/<id>/`**. 
 `public/greetings/default/` -> `GREETING` spoken -> plain beep. `bun run greetings` shows how many files
 each slot has; `npx wrangler tail` logs which slot and file each call used.
 
-Slot fields (only `id` is required):
-- `id`: lowercase slug (`a-z`, `0-9`, `-`), unique; names the folder. `default` is reserved.
-- `days`: `["mon", ..., "sun"]`
-- `from` / `to`: daily `"HH:MM"` window (`to` exclusive; `from` > `to` wraps past midnight)
-- `start` / `end`: `"YYYY-MM-DD"` or `"YYYY-MM-DDTHH:MM"` local; a date-only `end` includes that whole day
-- `say`: text spoken with `GREETING_VOICE` when the slot has no audio
-- `audio`: optional extra paths/URLs added to the slot's random pool (e.g. a file hosted elsewhere)
+Slot fields and override examples are documented at the top of `src/greeting-schedule.ts`.
 
 Running the build (`bun run greetings`, or any dev/deploy/test) creates an empty folder for every slot
 id and warns about folders that match no slot (typos). Twilio caches audio by URL, so give a changed
 recording a new filename.
 
-### Overrides (add at the top of the list, then `bun run deploy`)
+### Overrides (add at the top of `GREETING_SCHEDULE`, then `bun run deploy`)
 
-```jsonc
-// Holiday: Dec 24 17:00 through end of Dec 25. Put recordings in public/greetings/christmas/
-{ "id": "christmas", "start": "2026-12-24T17:00", "end": "2026-12-25" },
-// Emergency: spoken text, no recording needed; expires on its own at "end"
-{ "id": "emergency", "start": "2026-12-22T10:00", "end": "2026-12-22T18:00",
-  "say": "Dave is handling an emergency today. Please leave a message." },
+```ts
+{ id: "christmas", start: "2026-12-24T17:00", end: "2026-12-25" }, // public/greetings/christmas/
+{ id: "emergency", start: "2026-12-22T10:00", end: "2026-12-22T18:00",
+  say: "Dave is handling an emergency today. Please leave a message." }, // no recording needed
 ```
 
 Expired overrides do nothing; delete them (and their folder) whenever convenient.

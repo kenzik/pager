@@ -1,13 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { chooseGreeting, voiceTwiml } from "../src/index";
 import { localTime, parseSchedule, pickRule, type Rule } from "../src/schedule";
+import { GREETING_SCHEDULE, TIMEZONE } from "../src/greeting-schedule";
 
-// The real deployed schedule, so these tests break if wrangler.jsonc drifts from intent.
-const config = Bun.JSONC.parse(await Bun.file(new URL("../wrangler.jsonc", import.meta.url)).text()) as {
-  vars: { TIMEZONE: string; GREETING_SCHEDULE: unknown };
-};
-const TZ = config.vars.TIMEZONE;
-const { rules: SCHEDULE, errors } = parseSchedule(config.vars.GREETING_SCHEDULE);
+// The real schedule, so these tests break if greeting-schedule.ts drifts from intent.
+const TZ = TIMEZONE;
+const { rules: SCHEDULE, errors } = parseSchedule(GREETING_SCHEDULE);
 
 /** Rule name for an instant (UTC ISO string). */
 const at = (iso: string, rules: Rule[] = SCHEDULE) => pickRule(rules, localTime(new Date(iso), TZ))?.id;
@@ -104,8 +102,6 @@ describe("chooseGreeting", () => {
   const reqUrl = new URL("https://pager.example.workers.dev/voice");
   const env = (existing: string[] = [], vars: Record<string, unknown> = {}) =>
     ({
-      TIMEZONE: TZ,
-      GREETING_SCHEDULE: config.vars.GREETING_SCHEDULE,
       GREETING: "Default text",
       ASSETS: {
         fetch: async (url: URL) => new Response(null, { status: existing.includes(new URL(url).pathname) ? 200 : 404 }),
@@ -119,7 +115,7 @@ describe("chooseGreeting", () => {
   };
 
   test("picks from the slot's folder; random() selects the file", async () => {
-    const pick = (r: number) => chooseGreeting(env(), reqUrl, tue16, files, () => r);
+    const pick = (r: number) => chooseGreeting(env(), reqUrl, { now: tue16, files, random: () => r });
     expect((await pick(0))?.audio).toBe("/greetings/tue-thu-unavailable/a.mp3");
     expect((await pick(0.5))?.audio).toBe("/greetings/tue-thu-unavailable/b.mp3");
     expect((await pick(0.999))?.audio).toBe("/greetings/tue-thu-unavailable/c.mp3");
@@ -127,32 +123,32 @@ describe("chooseGreeting", () => {
   });
   test("real randomness covers every file", async () => {
     const seen = new Set<string | undefined>();
-    for (let i = 0; i < 200; i++) seen.add((await chooseGreeting(env(), reqUrl, tue16, files))?.audio);
+    for (let i = 0; i < 200; i++) seen.add((await chooseGreeting(env(), reqUrl, { now: tue16, files }))?.audio);
     expect(seen.size).toBe(3);
   });
   test("empty slot folder falls back to default folder", async () => {
-    const g = await chooseGreeting(env(), reqUrl, tue16, { default: files.default });
+    const g = await chooseGreeting(env(), reqUrl, { now: tue16, files: { default: files.default } });
     expect(g).toEqual({ audio: "/greetings/default/greeting.mp3", source: "default" });
   });
   test("explicit audio joins the pool only if the file exists", async () => {
     const schedule = [{ id: "promo", audio: ["/x/present.mp3", "/x/missing.mp3"] }];
-    const g = await chooseGreeting(env(["/x/present.mp3"], { GREETING_SCHEDULE: schedule }), reqUrl, tue16, {}, () => 0.99);
+    const g = await chooseGreeting(env(["/x/present.mp3"]), reqUrl, { now: tue16, schedule, files: {}, random: () => 0.99 });
     expect(g).toEqual({ audio: "/x/present.mp3", source: "promo" });
   });
   test("empty slot with say text speaks it (emergency without a recording)", async () => {
     const schedule = [{ id: "emergency", say: "Urgent." }];
-    const g = await chooseGreeting(env([], { GREETING_SCHEDULE: schedule }), reqUrl, tue16, files);
+    const g = await chooseGreeting(env(), reqUrl, { now: tue16, schedule, files });
     expect(g).toEqual({ say: "Urgent.", source: "emergency" });
   });
   test("no audio anywhere -> default spoken text", async () => {
-    expect(await chooseGreeting(env(), reqUrl, tue16, {})).toEqual({ say: "Default text", source: "default" });
+    expect(await chooseGreeting(env(), reqUrl, { now: tue16, files: {} })).toEqual({ say: "Default text", source: "default" });
   });
   test("invalid TIMEZONE -> default, no crash", async () => {
-    const g = await chooseGreeting(env([], { TIMEZONE: "Mars/Olympus" }), reqUrl, tue16, files);
+    const g = await chooseGreeting(env(), reqUrl, { now: tue16, files, timeZone: "Mars/Olympus" });
     expect(g?.source).toBe("default");
   });
   test("nothing configured -> no greeting", async () => {
-    const g = await chooseGreeting(env([], { GREETING_SCHEDULE: [], GREETING: "" }), reqUrl, tue16, {});
+    const g = await chooseGreeting(env([], { GREETING: "" }), reqUrl, { now: tue16, schedule: [], files: {} });
     expect(g).toBeUndefined();
   });
 });

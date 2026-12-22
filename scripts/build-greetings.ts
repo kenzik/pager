@@ -5,21 +5,18 @@
 //
 //   public/greetings/<slot id>/*.mp3|*.wav  ->  src/greetings.generated.ts
 //
-// Also creates an empty folder for every slot id in GREETING_SCHEDULE (plus "default"), and
+// Also creates an empty folder for every slot id in src/greeting-schedule.ts (plus "default"), and
 // warns about folders that match no slot (usually a typo).
 import { mkdirSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { GREETING_SCHEDULE } from "../src/greeting-schedule";
 
 const root = new URL("..", import.meta.url).pathname;
 const greetingsDir = join(root, "public", "greetings");
 const outFile = join(root, "src", "greetings.generated.ts");
 const AUDIO = /\.(mp3|wav)$/i;
 
-const config = Bun.JSONC.parse(await Bun.file(join(root, "wrangler.jsonc")).text()) as {
-  vars?: { GREETING_SCHEDULE?: { id?: unknown }[] };
-};
-const slotIds = new Set<string>(["default"]);
-for (const rule of config.vars?.GREETING_SCHEDULE ?? []) if (typeof rule?.id === "string") slotIds.add(rule.id);
+const slotIds = new Set<string>(["default", ...GREETING_SCHEDULE.map((rule) => rule.id)]);
 
 for (const id of slotIds) {
   const dir = join(greetingsDir, id);
@@ -34,7 +31,7 @@ for (const id of readdirSync(greetingsDir).sort()) {
   const dir = join(greetingsDir, id);
   if (!statSync(dir).isDirectory()) continue;
   const audio = readdirSync(dir).filter((f) => AUDIO.test(f)).sort();
-  if (!slotIds.has(id)) console.warn(`[greetings] public/greetings/${id}/ matches no slot id in GREETING_SCHEDULE`);
+  if (!slotIds.has(id)) console.warn(`[greetings] public/greetings/${id}/ matches no slot id in src/greeting-schedule.ts`);
   if (audio.length) files[id] = audio.map((f) => `/greetings/${encodeURIComponent(id)}/${encodeURIComponent(f)}`);
 }
 

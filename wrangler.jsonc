@@ -12,18 +12,7 @@
   // Lists public/greetings/<slot id>/ audio into src/greetings.generated.ts before dev/deploy.
   "build": { "command": "bun scripts/build-greetings.ts" },
   "vars": {
-    // Local time zone for GREETING_SCHEDULE.
-    "TIMEZONE": "America/New_York",
-    // Ordered slots; FIRST match wins. Put overrides (emergency/holiday) at the TOP. See README.
-    // Audio: every .mp3/.wav in public/greetings/<id>/, one picked at random per call.
-    // Empty folder -> the slot's "say" text -> public/greetings/default/ -> GREETING.
-    "GREETING_SCHEDULE": [
-      { "id": "weekend", "days": ["sat", "sun"] },
-      { "id": "tue-thu-unavailable", "days": ["tue", "thu"], "from": "15:00", "to": "19:00" },
-      { "id": "weekday-early", "days": ["mon", "tue", "wed", "thu", "fri"], "from": "05:00", "to": "09:00" },
-      { "id": "day", "from": "09:00", "to": "21:00" },
-      { "id": "night", "from": "21:00", "to": "05:00" }
-    ],
+    // Greeting schedule (slots, time zone) lives in src/greeting-schedule.ts.
     // Last-resort spoken greeting (public/greetings/default/ empty or no slot matched with audio).
     // Empty = beep immediately.
     "GREETING": "Good day! You have reached Dave's office but his phone is busy. Please leave a message if you require immediate help, and I'll make sure the message is delivered. Cheers.",

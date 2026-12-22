@@ -1,6 +1,7 @@
 // Time-of-day greeting schedule.
 //
-// GREETING_SCHEDULE is an ordered list of rules; the FIRST rule that matches the current local
+// Matching logic for the greeting schedule (the schedule itself lives in greeting-schedule.ts).
+// The schedule is an ordered list of rules; the FIRST rule that matches the current local
 // time (TIMEZONE) wins. Put overrides (emergency, holiday) at the top. A rule may combine:
 //   start / end : local date-time window, "YYYY-MM-DDTHH:MM" or "YYYY-MM-DD" (end date is inclusive)
 //   days        : ["mon".."sun"], matched against the current local calendar day
@@ -61,7 +62,7 @@ export function parseSchedule(raw: unknown): { rules: Rule[]; errors: string[] }
   const rules: Rule[] = [];
   const errors: string[] = [];
   if (raw === undefined || raw === null || raw === "") return { rules, errors };
-  if (!Array.isArray(raw)) return { rules, errors: ["GREETING_SCHEDULE must be an array"] };
+  if (!Array.isArray(raw)) return { rules, errors: ["schedule must be an array"] };
 
   const seen = new Set<string>();
   raw.forEach((r: Record<string, unknown>, i) => {

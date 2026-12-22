@@ -9,6 +9,7 @@ import { deleteRecording, fetchRecordingMp3, isValidTwilioRequest } from "./twil
 import { sendVoicemail } from "./telegram";
 import { localTime, parseSchedule, pickRule } from "./schedule";
 import { GREETING_FILES } from "./greetings.generated";
+import { GREETING_SCHEDULE, TIMEZONE } from "./greeting-schedule";
 
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 const DEFAULT_MAX_LENGTH = 180;
@@ -65,21 +66,30 @@ async function audioAvailable(env: Env, audio: string, requestUrl: URL): Promise
  *   -> the slot's `say` text (default slot: GREETING)  -> next slot.
  * So an empty folder or missing file never breaks a call.
  */
-export async function chooseGreeting(
-  env: Env,
-  requestUrl: URL,
-  now = new Date(),
-  files: Record<string, string[]> = GREETING_FILES,
-  random: () => number = secureRandom,
-): Promise<Greeting | undefined> {
+export interface GreetingOptions {
+  now?: Date;
+  schedule?: unknown; // validated by parseSchedule
+  timeZone?: string;
+  files?: Record<string, string[]>;
+  random?: () => number;
+}
+
+export async function chooseGreeting(env: Env, requestUrl: URL, opts: GreetingOptions = {}): Promise<Greeting | undefined> {
+  const {
+    now = new Date(),
+    schedule = GREETING_SCHEDULE,
+    timeZone = TIMEZONE,
+    files = GREETING_FILES,
+    random = secureRandom,
+  } = opts;
   const slots: { id: string; audio: string[]; say?: string }[] = [];
-  const { rules, errors } = parseSchedule(env.GREETING_SCHEDULE);
+  const { rules, errors } = parseSchedule(schedule);
   if (errors.length) log("warn", "invalid greeting schedule rules skipped", { errors });
   try {
-    const rule = pickRule(rules, localTime(now, env.TIMEZONE));
+    const rule = pickRule(rules, localTime(now, timeZone));
     if (rule) slots.push({ id: rule.id, audio: rule.audio ?? [], say: rule.say });
   } catch (err) {
-    log("error", "greeting schedule failed; using default", { error: String(err), timezone: env.TIMEZONE });
+    log("error", "greeting schedule failed; using default", { error: String(err), timezone: timeZone });
   }
   slots.push({ id: "default", audio: [], say: env.GREETING.trim() || undefined });
 
