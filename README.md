@@ -34,6 +34,20 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
   then `bun scripts/twilio-post.ts /voice From=+15551234567` sends a correctly signed request.
 - Logs: `npx wrangler tail` (structured JSON).
 
+## Deploys
+
+- CI (`.github/workflows/deploy.yml`) tests and deploys on every merge to `main`. It can also be re-run
+  manually for `main` (Actions → "Test & deploy (main)" → Run workflow). Feature branches and PRs run nothing.
+- `main` is protected: no direct pushes, force pushes or deletion (admins included). All changes go through a PR.
+- Required GitHub repo secrets (set interactively so the value isn't in shell history):
+  ```sh
+  gh secret set CLOUDFLARE_API_TOKEN -R kenzik/pager
+  gh secret set CLOUDFLARE_ACCOUNT_ID -R kenzik/pager
+  ```
+  Create the API token in the Cloudflare dashboard (My Profile → API Tokens) from the
+  **"Edit Cloudflare Workers"** template. Worker runtime secrets (Twilio/Telegram) stay on Cloudflare; CI never touches them.
+- Manual `bun run deploy` still works locally.
+
 ## Greeting schedule
 
 Every slot has an `id`, and its greetings live in **`public/greetings/<id>/`**. Drop any number of
