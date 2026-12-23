@@ -3,6 +3,7 @@
 //   POST /voice      Twilio "A call comes in" webhook. Returns TwiML: greeting? + <Record>.
 //   POST /done       <Record action>. Hangs up (prevents Twilio re-requesting /voice).
 //   POST /recording  recordingStatusCallback: completed -> voicemail job, absent -> missed-call job.
+//   POST /sms        The number's "A message comes in" webhook: forwards the text (one-way, no reply).
 //   POST /status     The number's call-status callback (optional): call-ended job, which detects
 //                    a hang-up during the greeting.
 // Jobs run in the queue consumer below (src/jobs.ts), with retries.
@@ -149,6 +150,18 @@ export function recordingJob(params: Record<string, string>, url: URL): Job | un
   return undefined;
 }
 
+/** Job for an inbound SMS/MMS ("A message comes in"), or undefined to ignore it. */
+export function smsJob(params: Record<string, string>): Job | undefined {
+  if (!params.MessageSid) return undefined;
+  const count = Math.min(Number.parseInt(params.NumMedia ?? "0", 10) || 0, 10);
+  const media = [];
+  for (let i = 0; i < count; i++) {
+    const url = params[`MediaUrl${i}`];
+    if (url) media.push({ url, contentType: params[`MediaContentType${i}`] ?? "application/octet-stream" });
+  }
+  return { kind: "sms", messageSid: params.MessageSid, from: params.From ?? "unknown", body: params.Body ?? "", media };
+}
+
 /** Job for the number's call-status callback, or undefined to ignore it. */
 export function statusJob(params: Record<string, string>): Job | undefined {
   if (params.CallStatus !== "completed" || !params.CallSid) return undefined;
@@ -177,14 +190,19 @@ async function enqueue(env: Env, ctx: ExecutionContext, job: Job): Promise<void>
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
-    const routes = ["/voice", "/done", "/recording", "/status"];
+    const routes = ["/voice", "/done", "/recording", "/status", "/sms"];
     if (request.method !== "POST" || !routes.includes(url.pathname)) {
       return new Response("Not found", { status: 404 });
     }
 
     const params: Record<string, string> = {};
-    for (const [key, value] of await request.formData()) {
-      if (typeof value === "string") params[key] = value;
+    try {
+      for (const [key, value] of await request.formData()) {
+        if (typeof value === "string") params[key] = value;
+      }
+    } catch {
+      // Not a form body (Twilio always sends one): reject instead of throwing a 500.
+      return new Response("Bad request", { status: 400 });
     }
 
     const signature = request.headers.get("X-Twilio-Signature");
@@ -205,6 +223,13 @@ export default {
       }
       case "/done":
         return twiml("<Hangup/>");
+      case "/sms": {
+        const job = smsJob(params);
+        if (job) await enqueue(env, ctx, job);
+        else log("warn", "sms webhook without MessageSid ignored");
+        // Empty TwiML: one-way, never reply to the sender.
+        return twiml("");
+      }
       default: {
         const job = url.pathname === "/status" ? statusJob(params) : recordingJob(params, url);
         if (job) await enqueue(env, ctx, job);

@@ -68,3 +68,32 @@ export async function countCallRecordings(env: Env, callSid: string): Promise<nu
   const json = (await res.json()) as { recordings?: unknown[] };
   return json.recordings?.length ?? 0;
 }
+
+export interface FetchedMedia {
+  data: ArrayBuffer;
+  contentType: string;
+}
+
+/**
+ * MMS attachment (MediaUrl{N}). Twilio requires Basic auth on media and redirects to a short-lived
+ * CDN URL. Needs the key permission /twilio/messaging/messages.media/read.
+ */
+export async function fetchMedia(env: Env, url: string, contentType: string): Promise<FetchedMedia> {
+  // Follow the CDN redirect ourselves so the API credentials are never sent to another host.
+  let res = await fetch(url, { headers: { Authorization: basicAuth(env) }, redirect: "manual" });
+  const location = res.headers.get("Location");
+  if (res.status >= 300 && res.status < 400 && location) {
+    res = await fetch(new URL(location, url), { redirect: "follow" });
+  }
+  if (!res.ok) throw httpError(`Twilio media fetch failed: ${res.status}`, res.status);
+  // Twilio's MediaContentType{N} is authoritative; the CDN may answer a generic type.
+  const generic = !contentType || contentType === "application/octet-stream";
+  return { data: await res.arrayBuffer(), contentType: generic ? (res.headers.get("Content-Type") ?? contentType) : contentType };
+}
+
+/** Deletes a message (and its media). Needs /twilio/messaging/messages/delete. 404 = already gone. */
+export async function deleteMessage(env: Env, messageSid: string): Promise<void> {
+  const url = `https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Messages/${encodeURIComponent(messageSid)}.json`;
+  const res = await fetch(url, { method: "DELETE", headers: { Authorization: basicAuth(env) } });
+  if (!res.ok && res.status !== 404) throw new Error(`Twilio message delete failed: ${res.status}`);
+}

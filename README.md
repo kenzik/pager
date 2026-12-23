@@ -1,6 +1,7 @@
 # pager
 
 Call the Twilio number → leave a voicemail → transcript (Workers AI Whisper) + MP3 arrive in a Telegram DM.
+Text the number → the text (and any MMS attachments) is forwarded to the same DM. One-way: there is never a reply.
 The Twilio recording is deleted only after Telegram delivery succeeds.
 
 Routes (all signed by Twilio):
@@ -10,6 +11,12 @@ Routes (all signed by Twilio):
   with the restricted API key -> Whisper -> Telegram `sendAudio` (plus `sendMessage` if the transcript
   exceeds the 1024-char caption) -> delete. `absent` (hung up after the beep without speaking) queues a
   **missed-call** notice.
+- `POST /sms`: the number's "A message comes in" webhook. It returns empty TwiML, so the sender gets no reply,
+  and queues an **sms** job. The job fetches the attachments (Basic auth), forwards the text and attachments to
+  Telegram (JPEG/PNG as photos, anything else as files), then deletes the message from Twilio.
+  - **If attachments can't be fetched,** for example because the key lacks permission, the text is still
+    forwarded with a note, and the message is kept in Twilio.
+  - **Keywords:** Twilio answers STOP and HELP texts itself, and they may not reach the webhook.
 - `POST /status` (optional): the number's call-status callback. When a call ends with no recording, the
   caller hung up during the greeting, and a missed-call notice is sent.
 
@@ -31,7 +38,9 @@ Jobs run on the Cloudflare Queue `pager-voicemail` (`src/jobs.ts`):
      webhook signatures (Twilio signs with it; an API key cannot).
    - Restricted API key (Account -> API keys & tokens) with `/twilio/voice/recordings/read` and
      `/twilio/voice/recordings/delete`. Used for all REST calls. For the optional `/status` route, also
-     `/twilio/voice/calls.recordings/list`.
+     `/twilio/voice/calls.recordings/list`. For texts: `/twilio/messaging/messages.media/read` (attachments) and
+     `/twilio/messaging/messages/delete` (delete after forwarding; without it, texts stay in Twilio and a
+     `message delete failed` line is logged).
 3. Secrets (deployed): `npx wrangler secret put <NAME>` for each of
    `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`,
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
@@ -40,7 +49,10 @@ Jobs run on the Cloudflare Queue `pager-voicemail` (`src/jobs.ts`):
    `npx wrangler queues create pager-voicemail-dlq`.
 5. Deploy: merge a PR to `main` (CI deploys; see Deploys). First-time or manual: `bun run deploy`.
 6. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
-7. Optional, to get a notice when someone hangs up during the greeting: on the same page set
+7. Texts: on the same page, under Messaging, set "A message comes in" to Webhook
+   `https://pager.<subdomain>.workers.dev/sms` (HTTP POST). The number receives texts without A2P 10DLC
+   registration, which is only needed for sending.
+8. Optional, to get a notice when someone hangs up during the greeting: on the same page set
    "Call status changes" to `https://pager.<subdomain>.workers.dev/status` (HTTP POST). This needs the
    key permission from step 2.
 

@@ -24,3 +24,31 @@ describe("twilio signature", () => {
   });
 });
 
+
+describe("fetchMedia", () => {
+  test("follows the CDN redirect without sending credentials", async () => {
+    const { fetchMedia } = await import("../src/twilio");
+    const realFetch = globalThis.fetch;
+    const seen: { url: string; auth: string | null }[] = [];
+    globalThis.fetch = (async (u: string | URL, init: RequestInit = {}) => {
+      const auth = new Headers(init.headers).get("Authorization");
+      seen.push({ url: String(u), auth });
+      if (String(u).startsWith("https://api.twilio.com"))
+        return new Response(null, { status: 307, headers: { Location: "https://cdn.example/x.jpg?sig=1" } });
+      return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/jpeg" } });
+    }) as typeof fetch;
+    try {
+      const env = { TWILIO_API_KEY_SID: "SK1", TWILIO_API_KEY_SECRET: "s" } as Env;
+      const url = "https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1";
+      const m = await fetchMedia(env, url, "image/png");
+      expect(m.data.byteLength).toBe(3);
+      expect(m.contentType).toBe("image/png"); // webhook type wins
+      expect((await fetchMedia(env, url, "application/octet-stream")).contentType).toBe("image/jpeg");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(seen[0].auth).toStartWith("Basic ");
+    expect(seen.length).toBe(4);
+    expect(seen[1]).toEqual({ url: "https://cdn.example/x.jpg?sig=1", auth: null });
+  });
+});
