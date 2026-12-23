@@ -11,6 +11,32 @@
   "assets": { "directory": "./public", "binding": "ASSETS" },
   // Lists public/greetings/<slot id>/ audio into src/greetings.generated.ts before dev/deploy.
   "build": { "command": "bun scripts/build-greetings.ts" },
+  // Post-call work (voicemail delivery, missed-call notices) runs as queue jobs (src/jobs.ts).
+  // One-time setup: npx wrangler queues create pager-voicemail && npx wrangler queues create pager-voicemail-dlq
+  // Deploying needs an API token with Account > Queues > Edit (consumer registration).
+  "queues": {
+    "producers": [{ "binding": "VOICEMAIL_QUEUE", "queue": "pager-voicemail" }],
+    "consumers": [
+      {
+        "queue": "pager-voicemail",
+        "max_batch_size": 1, // one call per invocation, so failures stay separate
+        "max_batch_timeout": 1,
+        // Retry delays come from BACKOFF_SEC in src/jobs.ts (30s, 2m, 10m, 30m, 1h, 2h: ~3.6 h total,
+        // inside the Free plan's 24 h retention). Keep max_retries <= BACKOFF_SEC.length.
+        "max_retries": 6,
+        "retry_delay": 60, // only if the consumer throws unexpectedly
+        "dead_letter_queue": "pager-voicemail-dlq",
+        "max_concurrency": 2
+      },
+      {
+        // Retries exhausted: the consumer sends a "could not deliver" Telegram notice.
+        "queue": "pager-voicemail-dlq",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3
+      }
+    ]
+  },
   "vars": {
     // Greeting schedule (slots, time zone) lives in src/greeting-schedule.ts.
     // Last-resort spoken greeting (public/greetings/default/ empty or no slot matched with audio).

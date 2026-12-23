@@ -2,21 +2,19 @@
 //
 //   POST /voice      Twilio "A call comes in" webhook. Returns TwiML: greeting? + <Record>.
 //   POST /done       <Record action>. Hangs up (prevents Twilio re-requesting /voice).
-//   POST /recording  recordingStatusCallback. Fetch MP3 -> transcribe -> Telegram -> delete.
+//   POST /recording  recordingStatusCallback: completed -> voicemail job, absent -> missed-call job.
+//   POST /status     The number's call-status callback (optional): call-ended job, which detects
+//                    a hang-up during the greeting.
+// Jobs run in the queue consumer below (src/jobs.ts), with retries.
 
-import { Buffer } from "node:buffer";
-import { deleteRecording, fetchRecordingMp3, isValidTwilioRequest } from "./twilio";
-import { sendVoicemail } from "./telegram";
+import { isValidTwilioRequest } from "./twilio";
+import { handleQueue, notifyGiveUp, runJob, type Job } from "./jobs";
+import { log } from "./log";
 import { localTime, parseSchedule, pickRule } from "./schedule";
 import { GREETING_FILES } from "./greetings.generated";
 import { GREETING_SCHEDULE, TIMEZONE } from "./greeting-schedule";
 
-const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 const DEFAULT_MAX_LENGTH = 180;
-
-function log(level: "info" | "warn" | "error", msg: string, data: Record<string, unknown> = {}): void {
-  console[level](JSON.stringify({ level, msg, ...data }));
-}
 
 function xml(s: string): string {
   return s
@@ -134,57 +132,52 @@ export function voiceTwiml(
     `<Record playBeep="true" maxLength="${maxLength(env)}"` +
     ` action="${xml(action.toString())}"` +
     ` recordingStatusCallback="${xml(callback.toString())}"` +
-    ` recordingStatusCallbackEvent="completed"/>` +
+    ` recordingStatusCallbackEvent="completed absent"/>` +
     `<Hangup/>`
   );
 }
 
-async function transcribe(env: Env, audio: ArrayBuffer): Promise<string> {
-  try {
-    const result = await env.AI.run(WHISPER, { audio: Buffer.from(audio).toString("base64") });
-    return result.text?.trim() || "(no speech detected)";
-  } catch (err) {
-    log("error", "transcription failed", { error: String(err) });
-    return "(transcription failed)";
+/** Job for a recordingStatusCallback, or undefined to ignore it. */
+export function recordingJob(params: Record<string, string>, url: URL): Job | undefined {
+  const { RecordingSid: recordingSid, RecordingUrl: recordingUrl, RecordingStatus: status, CallSid: callSid } = params;
+  const from = url.searchParams.get("from") ?? "unknown";
+  if (status === "completed" && recordingSid && recordingUrl) {
+    return { kind: "voicemail", recordingSid, recordingUrl, callSid, from, durationSec: params.RecordingDuration ?? "?" };
   }
+  // Silent or empty after the beep. Twilio cannot delete absent recordings, so nothing to clean up.
+  if (status === "absent") return { kind: "missed", reason: "no-message", callSid, recordingSid, from };
+  return undefined;
 }
 
-async function handleRecording(env: Env, params: Record<string, string>, url: URL): Promise<void> {
-  const { RecordingSid: sid, RecordingUrl: recordingUrl, RecordingStatus: status } = params;
-  const ctx = { recordingSid: sid, callSid: params.CallSid };
-  if (status !== "completed" || !sid || !recordingUrl) {
-    log("warn", "recording not completed, skipping", { ...ctx, status });
-    return;
-  }
+/** Job for the number's call-status callback, or undefined to ignore it. */
+export function statusJob(params: Record<string, string>): Job | undefined {
+  if (params.CallStatus !== "completed" || !params.CallSid) return undefined;
+  return { kind: "call-ended", callSid: params.CallSid, from: params.From ?? "unknown" };
+}
 
+/**
+ * Queue the job. If the queue is unavailable, run it once inline (no retries) so a working
+ * Telegram path still delivers; the Twilio recording is kept if that also fails.
+ */
+async function enqueue(env: Env, ctx: ExecutionContext, job: Job): Promise<void> {
   try {
-    const audio = await fetchRecordingMp3(env, recordingUrl);
-    const transcript = await transcribe(env, audio);
-    await sendVoicemail(env, {
-      from: url.searchParams.get("from") ?? "unknown",
-      durationSec: params.RecordingDuration ?? "?",
-      transcript,
-      audio,
-    });
-    log("info", "voicemail delivered", { ...ctx, bytes: audio.byteLength });
+    await env.VOICEMAIL_QUEUE.send(job);
+    log("info", "job queued", { kind: job.kind, callSid: job.callSid });
   } catch (err) {
-    // Delivery failed: keep the recording in Twilio so nothing is lost.
-    log("error", "voicemail delivery failed; recording kept in Twilio", { ...ctx, error: String(err) });
-    return;
-  }
-
-  try {
-    await deleteRecording(env, sid);
-    log("info", "recording deleted from Twilio", ctx);
-  } catch (err) {
-    log("error", "recording delete failed", { ...ctx, error: String(err) });
+    log("error", "queue send failed; running job inline once", { kind: job.kind, callSid: job.callSid, error: String(err) });
+    ctx.waitUntil(
+      runJob(env, job, Number.POSITIVE_INFINITY).catch(async (e) => {
+        log("error", "inline job failed", { kind: job.kind, callSid: job.callSid, error: String(e) });
+        await notifyGiveUp(env, job, "the retry queue was unavailable and one direct attempt failed");
+      }),
+    );
   }
 }
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
-    const routes = ["/voice", "/done", "/recording"];
+    const routes = ["/voice", "/done", "/recording", "/status"];
     if (request.method !== "POST" || !routes.includes(url.pathname)) {
       return new Response("Not found", { status: 404 });
     }
@@ -212,10 +205,16 @@ export default {
       }
       case "/done":
         return twiml("<Hangup/>");
-      default:
-        // Ack Twilio immediately; do the slow work after the response.
-        ctx.waitUntil(handleRecording(env, params, url));
+      default: {
+        const job = url.pathname === "/status" ? statusJob(params) : recordingJob(params, url);
+        if (job) await enqueue(env, ctx, job);
+        else log("info", "callback ignored", { path: url.pathname, callSid: params.CallSid, status: params.RecordingStatus ?? params.CallStatus });
         return new Response(null, { status: 204 });
+      }
     }
   },
-} satisfies ExportedHandler<Env>;
+
+  async queue(batch, env): Promise<void> {
+    await handleQueue(batch, env);
+  },
+} satisfies ExportedHandler<Env, Job>;

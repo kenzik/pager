@@ -3,9 +3,24 @@
 Call the Twilio number → leave a voicemail → transcript (Workers AI Whisper) + MP3 arrive in a Telegram DM.
 The Twilio recording is deleted only after Telegram delivery succeeds.
 
-Routes: `POST /voice` (signed TwiML: optional pause, greeting, `<Record>`), `POST /done` (Record action;
-hangs up), `POST /recording` (status callback: fetch MP3 with the restricted API key -> Whisper ->
-Telegram `sendAudio`, plus `sendMessage` if the transcript exceeds the 1024-char caption -> delete).
+Routes (all signed by Twilio):
+- `POST /voice`: TwiML with an optional pause, the greeting, and `<Record>`.
+- `POST /done`: the Record action, which hangs up.
+- `POST /recording`: the recording status callback. `completed` queues a **voicemail** job: fetch the MP3
+  with the restricted API key -> Whisper -> Telegram `sendAudio` (plus `sendMessage` if the transcript
+  exceeds the 1024-char caption) -> delete. `absent` (hung up after the beep without speaking) queues a
+  **missed-call** notice.
+- `POST /status` (optional): the number's call-status callback. When a call ends with no recording, the
+  caller hung up during the greeting, and a missed-call notice is sent.
+
+Jobs run on the Cloudflare Queue `pager-voicemail` (`src/jobs.ts`):
+- **Temporary failures** (network errors, 5xx, 429, Whisper) retry after 30 s, 2 m, 10 m, 30 m, 1 h, then 2 h.
+- **Whisper:** once the job has been tried 3 times (for any reason), a Whisper failure delivers the audio without a transcript.
+- **Permanent failures** (Twilio 4xx, Telegram 413) send a "could not deliver" notice and stop. Other Telegram
+  4xx (for example a rotated token) keep retrying, so fixing the config in time still delivers.
+- **When retries run out,** the dead-letter queue `pager-voicemail-dlq` sends that same notice.
+- **The recording is kept in Twilio in every failure case.** Delivery is at-least-once, so a rare
+  duplicate Telegram message is possible.
 
 ## Setup
 
@@ -15,13 +30,19 @@ Telegram `sendAudio`, plus `sendMessage` if the transcript exceeds the 1024-char
    - Account SID + primary Auth Token: Console -> Account Info. The Auth Token is used **only** to validate
      webhook signatures (Twilio signs with it; an API key cannot).
    - Restricted API key (Account -> API keys & tokens) with `/twilio/voice/recordings/read` and
-     `/twilio/voice/recordings/delete`. Used for all REST calls.
+     `/twilio/voice/recordings/delete`. Used for all REST calls. For the optional `/status` route, also
+     `/twilio/voice/calls.recordings/list`.
 3. Secrets (deployed): `npx wrangler secret put <NAME>` for each of
    `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`,
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
    Local: `cp .dev.vars.example .dev.vars` and fill in.
-4. Deploy: merge a PR to `main` (CI deploys; see Deploys). First-time or manual: `bun run deploy`.
-5. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
+4. Queues (one-time): `npx wrangler queues create pager-voicemail` and
+   `npx wrangler queues create pager-voicemail-dlq`.
+5. Deploy: merge a PR to `main` (CI deploys; see Deploys). First-time or manual: `bun run deploy`.
+6. Twilio console → the number → Voice → "A call comes in": Webhook, `https://pager.<subdomain>.workers.dev/voice`, HTTP POST.
+7. Optional, to get a notice when someone hangs up during the greeting: on the same page set
+   "Call status changes" to `https://pager.<subdomain>.workers.dev/status` (HTTP POST). This needs the
+   key permission from step 2.
 
 ## Config (`wrangler.jsonc` vars)
 
@@ -55,6 +76,8 @@ Telegram `sendAudio`, plus `sendMessage` if the transcript exceeds the 1024-char
     to **Specified Workers → `pager`** with the **Editor** access level.
   - If that option isn't offered: a user token with a single **Account** policy (your account) granting
     **Developer Platform → Workers Scripts: Edit**, with no zone policy. (This covers every Worker in the account.)
+  - Either way, also grant **Account → Queues: Edit**. Deploys register the queue consumers, and without
+    this permission a deploy fails partway through.
   - Don't use the "Edit Cloudflare Workers" template: it adds zone and other account permissions this
     Worker doesn't need.
   - Set an expiry. Client IP filtering isn't practical with GitHub-hosted runners.
