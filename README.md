@@ -3,6 +3,10 @@
 Call the Twilio number → leave a voicemail → transcript (Workers AI Whisper) + MP3 arrive in a Telegram DM.
 The Twilio recording is deleted only after Telegram delivery succeeds.
 
+Routes: `POST /voice` (signed TwiML: optional pause, greeting, `<Record>`), `POST /done` (Record action;
+hangs up), `POST /recording` (status callback: fetch MP3 with the restricted API key -> Whisper ->
+Telegram `sendAudio`, plus `sendMessage` if the transcript exceeds the 1024-char caption -> delete).
+
 ## Setup
 
 1. Telegram: create a bot with @BotFather, message it once, then get your `chat_id` from
@@ -64,13 +68,13 @@ The Twilio recording is deleted only after Telegram delivery succeeds.
 ## Greeting schedule
 
 Every slot has an `id`, and its greetings live in **`public/greetings/<id>/`**. Drop any number of
-`.mp3`/`.wav` files in a slot's folder; **one is picked at random on each call**. Then `bun run deploy`
-(the build step re-scans the folders automatically).
+`.mp3`/`.wav` files in a slot's folder; **one is picked at random on each call**. Then ship it with a PR
+merged to `main` (see Deploys); the build step re-scans the folders automatically.
 
 The schedule lives in **`src/greeting-schedule.ts`**: a typed `GREETING_SCHEDULE` constant plus `TIMEZONE`
 (`America/New_York`). It is an **ordered** list; the **first match wins**, so overrides go at the top.
 Typos in field names or days fail the type check; bad times or dates fail the tests.
-`bun run deploy` runs both first, so a broken schedule never ships.
+Every deploy (CI on merge, or local `bun run deploy`) runs both first, so a broken schedule never ships.
 
 | Slot id | When | Folder |
 |---------|------|--------|
@@ -93,7 +97,7 @@ Running the build (`bun run greetings`, or any dev/deploy/test) creates an empty
 id and warns about folders that match no slot (typos). Twilio caches audio by URL, so give a changed
 recording a new filename.
 
-### Overrides (add at the top of `GREETING_SCHEDULE`, then `bun run deploy`)
+### Overrides (add at the top of `GREETING_SCHEDULE`, then PR + merge to `main`)
 
 ```ts
 { id: "christmas", start: "2026-12-24T17:00", end: "2026-12-25" }, // public/greetings/christmas/
@@ -102,3 +106,12 @@ recording a new filename.
 ```
 
 Expired overrides do nothing; delete them (and their folder) whenever convenient.
+
+## Session handoff
+
+`/end-and-hand-off` (`.claude/skills/end-and-hand-off/`) writes a git-ignored `HANDOFF.md`: the current
+state plus a log of each session's id, date and summary. Any stale docs go through a PR.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

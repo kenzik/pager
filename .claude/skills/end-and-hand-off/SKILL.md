@@ -41,6 +41,7 @@ Subagents can't see the conversation. Write down:
 
 Read the existing `HANDOFF.md`, if any, to keep the session log and anything still relevant. The last log row's
 `main` SHA is the baseline for "what changed since the last handoff": `git log --oneline <sha>..origin/main`.
+No log rows yet (first handoff)? Use the full history: `git log --oneline origin/main`.
 
 ### 2. Fan out subagents in ONE message (parallel, `general-purpose`)
 
@@ -49,7 +50,7 @@ session deployed, changed live config or the Twilio setup, or if live state hasn
 
 **A. Repo & code**:
 - `git fetch -q`, `git status -sb`, branches not merged into `origin/main`
-- `git log --oneline <last-handoff-sha>..origin/main`
+- `git log --oneline <last-handoff-sha>..origin/main` (full `git log --oneline origin/main` on the first handoff)
 - Architecture and key-file map changes
 - Greeting schedule plus `bun run greetings`
 - `bun run typecheck` and `bun run test` (counts)
@@ -83,6 +84,7 @@ the step-1 "Accomplished" list):
 - `.dev.vars.example`
 - `.claude/skills/*/SKILL.md`
 - `package.json` scripts
+- `scripts/*.ts` header comments and `.gitignore` comments
 
 Return a list of **exact proposed edits** (file, old text, new text, reason). Include only real inaccuracies or
 things the session added that need documenting. No rewrites for style.
