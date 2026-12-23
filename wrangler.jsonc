@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true, "head_sampling_rate": 1 },
   "ai": { "binding": "AI", "remote": true },
-  // Static files (e.g. public/greeting.mp3) served at the Worker root, ahead of the Worker.
+  // Static files (e.g. public/greetings/<slot id>/*.mp3) served at the Worker root, ahead of the Worker.
   // ASSETS binding lets the Worker check a scheduled greeting file exists before using it.
   "assets": { "directory": "./public", "binding": "ASSETS" },
   // Lists public/greetings/<slot id>/ audio into src/greetings.generated.ts before dev/deploy.

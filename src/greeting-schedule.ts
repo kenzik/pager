@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Greeting schedule: edit this file, then `bun run deploy`.
+// Greeting schedule: edit this file on a branch, then PR + merge to main (the merge deploys).
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // Slots are checked top to bottom; the FIRST match wins. Put overrides (holiday, emergency) at the TOP.

@@ -4,5 +4,5 @@ node_modules/
 src/greetings.generated.ts
 .DS_Store
 
-# Session handoff notes (see .claude/skills/handoff-session)
+# Session handoff notes (see .claude/skills/end-and-hand-off)
 HANDOFF.md
