@@ -12,6 +12,7 @@ export class RetryableError extends Error {
   constructor(
     message: string,
     readonly retryAfterSec?: number,
+    readonly status?: number,
   ) {
     super(message);
   }

@@ -3,6 +3,7 @@
 //   voicemail   recording completed -> fetch MP3 -> Whisper -> Telegram -> delete recording
 //   missed      recording absent (hung up after the beep, nothing said) -> Telegram notice
 //   call-ended  number's call-status callback -> no recording on the call = hung up during the greeting
+//   sms         inbound text (one-way) -> Telegram
 //
 // Queue pager-voicemail retries with BACKOFF (wrangler.jsonc max_retries), then moves the job to
 // pager-voicemail-dlq, whose consumer sends a "could not deliver" notice. Delivery is at-least-once,
@@ -11,8 +12,8 @@
 import { Buffer } from "node:buffer";
 import { PermanentError, RecordingGoneError, RetryableError } from "./errors";
 import { log } from "./log";
-import { sendMissedCall, sendText, sendVoicemail, type MissedReason } from "./telegram";
-import { countCallRecordings, deleteRecording, fetchRecordingMp3 } from "./twilio";
+import { sendMissedCall, sendSms, sendText, sendVoicemail, type MissedReason } from "./telegram";
+import { countCallRecordings, deleteMessage, deleteRecording, fetchMedia, fetchRecordingMp3 } from "./twilio";
 
 export type Job =
   | {
@@ -24,7 +25,13 @@ export type Job =
       durationSec: string;
     }
   | { kind: "missed"; reason: MissedReason; callSid?: string; recordingSid?: string; from: string }
-  | { kind: "call-ended"; callSid: string; from: string };
+  | { kind: "call-ended"; callSid: string; from: string }
+  | { kind: "sms"; messageSid: string; callSid?: undefined; from: string; body: string; media: SmsMedia[] };
+
+export interface SmsMedia {
+  url: string;
+  contentType: string;
+}
 
 export const QUEUE = "pager-voicemail";
 export const DEAD_LETTER_QUEUE = "pager-voicemail-dlq";
@@ -48,9 +55,12 @@ export interface Deps {
   fetchRecordingMp3: typeof fetchRecordingMp3;
   deleteRecording: typeof deleteRecording;
   countCallRecordings: typeof countCallRecordings;
+  fetchMedia: typeof fetchMedia;
+  deleteMessage: typeof deleteMessage;
   sendVoicemail: typeof sendVoicemail;
   sendMissedCall: typeof sendMissedCall;
   sendText: typeof sendText;
+  sendSms: typeof sendSms;
   transcribe: (env: Env, audio: ArrayBuffer) => Promise<string>;
 }
 
@@ -63,14 +73,22 @@ export const realDeps: Deps = {
   fetchRecordingMp3,
   deleteRecording,
   countCallRecordings,
+  fetchMedia,
+  deleteMessage,
   sendVoicemail,
   sendMissedCall,
   sendText,
+  sendSms,
   transcribe: whisper,
 };
 
 function jobContext(job: Job): Record<string, unknown> {
-  return { kind: job.kind, callSid: job.callSid, recordingSid: "recordingSid" in job ? job.recordingSid : undefined };
+  return {
+    kind: job.kind,
+    callSid: job.callSid,
+    recordingSid: "recordingSid" in job ? job.recordingSid : undefined,
+    messageSid: "messageSid" in job ? job.messageSid : undefined,
+  };
 }
 
 /** Runs one job. Throws to request a retry; `attempt` starts at 1. */
@@ -122,6 +140,36 @@ export async function runJob(env: Env, job: Job, attempt: number, deps: Deps = r
       return;
     }
 
+    case "sms": {
+      // Fetch every attachment before sending anything, so a transient failure retries with
+      // nothing delivered yet (no duplicate text). Permanent failures (e.g. missing key
+      // permission) still forward the text, noting what is missing.
+      const files = [];
+      let missing = 0;
+      for (const m of job.media) {
+        try {
+          files.push(await deps.fetchMedia(env, m.url, m.contentType));
+        } catch (err) {
+          if (!(err instanceof PermanentError)) throw err;
+          missing++;
+          log("error", "sms attachment not fetched", { ...ctx, contentType: m.contentType, error: String(err) });
+        }
+      }
+      await deps.sendSms(env, { from: job.from, body: job.body, files, missing });
+      log("info", "text forwarded", { ...ctx, media: files.length, missing, chars: job.body.length });
+
+      // Delivered. Delete from Twilio like recordings; needs /twilio/messaging/messages/delete.
+      // Skipped while attachments are missing, so they can still be retrieved. Never retried.
+      if (missing) return;
+      try {
+        await deps.deleteMessage(env, job.messageSid);
+        log("info", "message deleted from Twilio", ctx);
+      } catch (err) {
+        log("error", "message delete failed", { ...ctx, error: String(err) });
+      }
+      return;
+    }
+
     default:
       throw new PermanentError(`unknown job kind: ${String((job as { kind?: unknown }).kind)}`);
   }
@@ -143,6 +191,8 @@ function giveUpText(job: Job, why: string): string {
       return `Missed call from ${job.from} (notice delayed: ${why}).`;
     case "call-ended":
       return `Call from ${job.from} ended; could not check for a voicemail: ${why}.`;
+    case "sms":
+      return `Text from ${job.from} could not be forwarded (${why}):\n\n${job.body}`;
     default:
       return `A pager job failed: ${why}.`;
   }

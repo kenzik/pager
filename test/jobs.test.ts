@@ -13,8 +13,8 @@ import {
   type Job,
 } from "../src/jobs";
 import { PermanentError, RecordingGoneError, RetryableError } from "../src/errors";
-import { recordingJob, statusJob, voiceTwiml } from "../src/index";
-import { sendText } from "../src/telegram";
+import worker, { recordingJob, smsJob, statusJob, voiceTwiml } from "../src/index";
+import { sendSms, sendText } from "../src/telegram";
 import wrangler from "../wrangler.jsonc";
 
 const env = { TELEGRAM_CHAT_ID: "1" } as unknown as Env;
@@ -34,9 +34,12 @@ function fakeDeps(over: Partial<Deps> = {}) {
     fetchRecordingMp3: mock(async () => audio),
     deleteRecording: mock(async () => {}),
     countCallRecordings: mock(async () => 0),
+    fetchMedia: mock(async (_e: Env, _u: string, contentType: string) => ({ data: new ArrayBuffer(4), contentType })),
+    deleteMessage: mock(async () => {}),
     sendVoicemail: mock(async () => {}),
     sendMissedCall: mock(async () => {}),
     sendText: mock(async () => {}),
+    sendSms: mock(async () => {}),
     transcribe: mock(async () => "hello"),
     ...over,
   } satisfies Deps;
@@ -278,6 +281,151 @@ describe("Telegram error classes", () => {
       telegramReturns(500, { ok: false, description: "Internal" });
       const err = await sendText({ ...env, TELEGRAM_BOT_TOKEN: "123:SECRET" } as Env, "x").catch((e) => e);
       expect(String(err)).not.toContain("SECRET");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("sms", () => {
+  test("webhook params -> sms job with media list", () => {
+    expect(
+      smsJob({
+        MessageSid: "SM1",
+        From: "+15551234567",
+        Body: "hi there",
+        NumMedia: "2",
+        MediaUrl0: "https://api.twilio.com/m/ME0",
+        MediaContentType0: "image/jpeg",
+        MediaUrl1: "https://api.twilio.com/m/ME1",
+      }),
+    ).toEqual({
+      kind: "sms",
+      messageSid: "SM1",
+      from: "+15551234567",
+      body: "hi there",
+      media: [
+        { url: "https://api.twilio.com/m/ME0", contentType: "image/jpeg" },
+        { url: "https://api.twilio.com/m/ME1", contentType: "application/octet-stream" },
+      ],
+    });
+  });
+  test("bogus NumMedia is clamped / ignored; missing MessageSid ignored", () => {
+    expect((smsJob({ MessageSid: "SM2", NumMedia: "999" }) as { media: unknown[] }).media).toEqual([]);
+    expect((smsJob({ MessageSid: "SM2", NumMedia: "abc", Body: "x" }) as { media: unknown[] }).media).toEqual([]);
+    expect(smsJob({ Body: "x" })).toBeUndefined();
+  });
+  const mms: Job = {
+    kind: "sms",
+    messageSid: "SM1",
+    from: "+1555",
+    body: "look",
+    media: [
+      { url: "https://api.twilio.com/m/ME0", contentType: "image/jpeg" },
+      { url: "https://api.twilio.com/m/ME1", contentType: "video/mp4" },
+    ],
+  };
+  test("runJob: fetch all media -> forward -> delete message", async () => {
+    const d = fakeDeps();
+    await runJob(env, mms, 1, d);
+    expect(d.fetchMedia).toHaveBeenCalledTimes(2);
+    const sms = d.sendSms.mock.calls[0][1];
+    expect(sms.files.map((f: { contentType: string }) => f.contentType)).toEqual(["image/jpeg", "video/mp4"]);
+    expect(sms.missing).toBe(0);
+    expect(d.deleteMessage).toHaveBeenCalledWith(env, "SM1");
+  });
+  test("runJob: transient media failure retries before anything is sent", async () => {
+    const d = fakeDeps({ fetchMedia: mock(async () => Promise.reject(new RetryableError("Twilio 503"))) });
+    await expect(runJob(env, mms, 1, d)).rejects.toBeInstanceOf(RetryableError);
+    expect(d.sendSms).not.toHaveBeenCalled();
+  });
+  test("runJob: media permission missing -> text still forwarded, noted, message kept", async () => {
+    const d = fakeDeps({ fetchMedia: mock(async () => Promise.reject(new PermanentError("Twilio 401"))) });
+    await runJob(env, mms, 1, d);
+    expect(d.sendSms.mock.calls[0][1]).toMatchObject({ files: [], missing: 2, body: "look" });
+    expect(d.deleteMessage).not.toHaveBeenCalled();
+  });
+  test("runJob: Telegram failure keeps the message; delete failure is not a job failure", async () => {
+    const fail = fakeDeps({ sendSms: mock(async () => Promise.reject(new RetryableError("Telegram 502"))) });
+    await expect(runJob(env, mms, 1, fail)).rejects.toThrow("Telegram 502");
+    expect(fail.deleteMessage).not.toHaveBeenCalled();
+    const delFail = fakeDeps({ deleteMessage: mock(async () => Promise.reject(new Error("401"))) });
+    await runJob(env, mms, 1, delFail);
+    expect(delFail.sendSms).toHaveBeenCalledTimes(1);
+  });
+  async function telegramCalls(fn: () => Promise<void>) {
+    const realFetch = globalThis.fetch;
+    const calls: { method: string; form: FormData }[] = [];
+    globalThis.fetch = mock(async (u: unknown, init: RequestInit) => {
+      calls.push({ method: String(u).split("/").at(-1)!, form: init.body as FormData });
+      return new Response(JSON.stringify({ ok: true }));
+    }) as unknown as typeof fetch;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    return calls;
+  }
+  const file = (contentType: string) => ({ data: new ArrayBuffer(4), contentType });
+
+  test("sendSms: text only", async () => {
+    const calls = await telegramCalls(async () => {
+      await sendSms(env, { from: "+1555", body: "  hello  ", files: [], missing: 0 });
+      await sendSms(env, { from: "+1555", body: "", files: [], missing: 0 });
+    });
+    expect(calls.map((c) => c.form.get("text"))).toEqual(["Text from +1555\n\nhello", "Text from +1555\n\n(no text)"]);
+  });
+  test("sendSms: one photo + short text -> single sendPhoto with caption", async () => {
+    const calls = await telegramCalls(() => sendSms(env, { from: "+1555", body: "pic", files: [file("image/jpeg")], missing: 0 }));
+    expect(calls.map((c) => c.method)).toEqual(["sendPhoto"]);
+    expect(calls[0].form.get("caption")).toBe("Text from +1555\n\npic");
+    expect((calls[0].form.get("photo") as File).name).toBe("attachment-1.jpg");
+  });
+  test("sendSms: several attachments -> text, then photo/document each; missing noted", async () => {
+    const calls = await telegramCalls(() =>
+      sendSms(env, { from: "+1555", body: "stuff", files: [file("image/png"), file("video/mp4"), file("text/vcard; charset=utf-8")], missing: 1 }),
+    );
+    expect(calls.map((c) => c.method)).toEqual(["sendMessage", "sendPhoto", "sendDocument", "sendDocument"]);
+    expect(String(calls[0].form.get("text"))).toContain("(1 attachment could not be fetched from Twilio)");
+    expect((calls[3].form.get("document") as File).name).toBe("attachment-3.vcf");
+    expect(calls[2].form.get("caption")).toBe("Attachment 2/3 from +1555");
+  });
+});
+
+describe("fetch handler", () => {
+  test("non-form body -> 400, not 500", async () => {
+    for (const path of ["/voice", "/sms"]) {
+      const res = await worker.fetch(new Request(`https://pager.example${path}`, { method: "POST" }), env, {} as ExecutionContext);
+      expect(res.status).toBe(400);
+    }
+  });
+});
+
+describe("sendSms photo fallback", () => {
+  test("sendPhoto 400 -> same file re-sent as document, no throw", async () => {
+    const realFetch = globalThis.fetch;
+    const methods: string[] = [];
+    globalThis.fetch = mock(async (u: unknown) => {
+      const m = String(u).split("/").at(-1)!;
+      methods.push(m);
+      if (m === "sendPhoto") return new Response(JSON.stringify({ ok: false, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" }), { status: 400 });
+      return new Response(JSON.stringify({ ok: true }));
+    }) as unknown as typeof fetch;
+    try {
+      await sendSms(env, { from: "+1555", body: "x", files: [{ data: new ArrayBuffer(1), contentType: "image/jpeg" }], missing: 0 });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(methods).toEqual(["sendPhoto", "sendDocument"]);
+  });
+  test("sendPhoto 5xx is not swallowed (job retries)", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = mock(async () => new Response(JSON.stringify({ ok: false }), { status: 502 })) as unknown as typeof fetch;
+    try {
+      await expect(
+        sendSms(env, { from: "+1555", body: "x", files: [{ data: new ArrayBuffer(1), contentType: "image/png" }], missing: 0 }),
+      ).rejects.toBeInstanceOf(RetryableError);
     } finally {
       globalThis.fetch = realFetch;
     }
